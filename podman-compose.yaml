@@ -1,0 +1,102 @@
+# SPDX-FileCopyrightText: 2024 Nextcloud GmbH and Nextcloud contributors
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+version: "3.8"
+
+services:
+  # Nextcloud application server
+  app:
+    image: docker.io/library/nextcloud:latest
+    container_name: typst-nc-app
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+      - "5173:5173" # Vite HMR port
+    volumes:
+      # Mount the app directory for development
+      # Maps the project root (typst-nc) to the app folder in custom_apps
+      - .:/var/www/html/custom_apps/typst:rw
+      # Persistent data directories
+      - nc_data:/var/www/html/data:rw
+      - nc_config:/var/www/html/config:rw
+    environment:
+      # Database configuration
+      - MYSQL_HOST=db
+      - MYSQL_PASSWORD=nextcloud
+      - MYSQL_DATABASE=nextcloud
+      - MYSQL_USER=nextcloud
+      # Admin account
+      - NEXTCLOUD_ADMIN_USER=admin
+      - NEXTCLOUD_ADMIN_PASSWORD=admin
+      # PHP settings
+      - PHP_UPLOAD_MAX_FILESIZE=100M
+      - PHP_POST_MAX_SIZE=100M
+      - PHP_MEMORY_LIMIT=512M
+      # Development settings
+      - NEXTCLOUD_TRUSTED_DOMAINS=localhost 127.0.0.1
+      # Disable App Store to prevent "Could not download app" errors
+      # This allows Nextcloud to recognize and enable local apps without
+      # trying to fetch them from the internet or writing to the apps directory.
+      - NEXTCLOUD_APP_STORE_ENABLED=false
+    # Fix permissions on startup to ensure Nextcloud (www-data) can read/scan
+    # the custom_apps directory. The official image entrypoint runs as root
+    # initially, allowing us to chown before handing over to Apache.
+    # command: >
+    #   sh -c "
+    #     # Fix permissions if possible (ignore errors on macOS/Podman bind mounts)
+    #     chown -R www-data:www-data /var/www/html/custom_apps 2>/dev/null || true
+    #     chmod -R 755 /var/www/html/custom_apps 2>/dev/null || true
+    #     /entrypoint.sh apache2-foreground
+    #   "
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost/status.php"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  # Database server
+  db:
+    image: docker.io/library/mariadb:10.11
+    container_name: typst-nc-db
+    restart: unless-stopped
+    command: --transaction-isolation=READ-COMMITTED --binlog-format=ROW --innodb_read_only_compressed=OFF
+    volumes:
+      - db_data:/var/lib/mysql:rw
+    environment:
+      - MYSQL_ROOT_PASSWORD=nextcloud
+      - MYSQL_PASSWORD=nextcloud
+      - MYSQL_DATABASE=nextcloud
+      - MYSQL_USER=nextcloud
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # Redis for caching and session storage
+  redis:
+    image: docker.io/library/redis:alpine
+    container_name: typst-nc-redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data:rw
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  nc_data:
+    driver: local
+  nc_config:
+    driver: local
+  db_data:
+    driver: local
+  redis_data:
+    driver: local
